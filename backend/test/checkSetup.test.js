@@ -1,10 +1,12 @@
 const { expect } = require('chai');
 const { diagnose, explain } = require('../scripts/checkSetup');
 
-const fakeConn = (schema, { uniqueEmail = true } = {}) => ({
+const fkOk = [{ name: 'notes_ibfk_1', rule: 'CASCADE' }];
+const fakeConn = (schema, { uniqueEmail = true, fk = fkOk } = {}) => ({
   async query(sql, params) {
     if (sql.includes('information_schema.tables')) return [Object.keys(schema).map((name) => ({ name }))];
     if (sql.includes('information_schema.statistics')) return [uniqueEmail ? [{ name: 'email' }] : []];
+    if (sql.includes('information_schema.referential_constraints')) return [fk];
     return [(schema[params[1]] || []).map((name) => ({ name }))];
   },
 });
@@ -31,6 +33,35 @@ describe('setup checker', () => {
     expect(problems[0]).to.include('"users" is missing');
   });
 
+  it('spots a notes table without the foreign key and gives a repair that removes orphans first', async () => {
+    const problems = await diagnose(fakeConn(good, { fk: [] }), 'notes_app');
+    expect(problems).to.have.length(1);
+    expect(problems[0]).to.include('no foreign key').and.include('DELETE FROM notes WHERE user_id NOT IN');
+  });
+
+  it('spots a foreign key that does not cascade', async () => {
+    const problems = await diagnose(fakeConn(good, { fk: [{ name: 'notes_ibfk_1', rule: 'RESTRICT' }] }), 'notes_app');
+    expect(problems).to.have.length(1);
+    expect(problems[0]).to.include('ON DELETE CASCADE').and.include('DROP FOREIGN KEY `notes_ibfk_1`');
+  });
+
+  it('does not report the foreign key when notes has no user_id column', async () => {
+    const problems = await diagnose(fakeConn({ ...good, notes: ['id', 'title', 'content', 'created_at', 'updated_at'] }, { fk: [] }), 'notes_app');
+    expect(problems).to.have.length(1);
+    expect(problems[0]).to.include('no column: user_id');
+  });
+
+  it('adds context to database errors without hiding them', async () => {
+    const broken = { query: async () => { throw Object.assign(new Error('boom'), { code: 'ER_X' }); } };
+    try {
+      await diagnose(broken, 'notes_app');
+      throw new Error('expected a rejection');
+    } catch (err) {
+      expect(err.message).to.include('Could not read the table list').and.include('boom');
+      expect(err.code).to.equal('ER_X');
+    }
+  });
+
   it('spots the pass_hash column mistake', async () => {
     const problems = await diagnose(fakeConn({ ...good, users: ['id', 'name', 'email', 'pass_hash', 'created_at'] }), 'notes_app');
     expect(problems).to.have.length(1);
@@ -44,7 +75,8 @@ describe('setup checker', () => {
 
   it('explains common connection errors in plain language', () => {
     expect(explain({ code: 'ECONNREFUSED' })).to.include('not running');
-    expect(explain({ code: 'ER_ACCESS_DENIED_ERROR' })).to.include('DB_PASSWORD');
+    expect(explain({ code: 'ER_ACCESS_DENIED_ERROR' })).to.include('DB_PASSWORD').and.include('notes_app');
+    expect(explain({ code: 'ER_DBACCESS_DENIED_ERROR' })).to.include('create-app-user.sql');
     expect(explain({ code: 'ER_BAD_DB_ERROR' })).to.include('schema.sql');
   });
 });
