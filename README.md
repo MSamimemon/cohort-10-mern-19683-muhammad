@@ -17,9 +17,12 @@ A private, rich-text notes app. React + Three.js frontend, Node/Express backend,
 - 3D landing page: an open ledger, card file, inkwell, gears and padlock. Hover or click them, and scroll to fly the camera between sections.
 
 ## Run it (Windows, step by step)
-1. **Database.** Open MySQL Workbench, connect to your local server, and run all of `backend/schema.sql`.
+1. **Database.** Open MySQL Workbench, connect to your local server as an administrator, and run all of `backend/schema.sql`.
+   Then open `backend/db/create-app-user.sql`, replace the password, and run it. It creates the restricted
+   `notes_app` account that the API uses (root is only for installing the schema).
 2. **Backend settings.** In the `backend` folder copy `.env.example` to `.env`, then open `.env` and set
-   `DB_PASSWORD` to your MySQL root password and `JWT_SECRET` to any long random text.
+   `DB_USER=notes_app`, `DB_PASSWORD` to that account's password and `JWT_SECRET` to a long random text
+   (`node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"` makes one).
    Without this file the login cannot work.
 3. **Install, once each** (let both installs finish, do not press Ctrl+C):
    ```powershell
@@ -39,7 +42,8 @@ Open the **frontend** address (5173), not 5000. The backend must be running befo
 |---|---|
 | "Cannot reach the server" | The backend is not running. Start it with `npm run dev` in `backend`. |
 | `npm run check` says `.env does not exist` | Copy `.env.example` to `.env` and fill in `DB_PASSWORD`. |
-| `check` says MySQL rejected the password | Fix `DB_PASSWORD` in `backend/.env`, then restart the backend. |
+| `check` says MySQL rejected the password | Fix `DB_USER` and `DB_PASSWORD` in `backend/.env` (the `notes_app` account), then restart the backend. |
+| `check` says a foreign key is missing | Run the repair SQL it prints. It deletes notes that have no owner, then adds the key. |
 | `check` says a table or column is missing | Run `backend/schema.sql`. If you created `users` by hand, rename `pass_hash` to `password_hash`. |
 | "Something went wrong on our side" | The real reason is printed in the backend terminal. |
 | After editing `.env` nothing changes | Stop the backend (Ctrl+C) and run `npm run dev` again. |
