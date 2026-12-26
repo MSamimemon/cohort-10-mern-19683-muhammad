@@ -1,5 +1,6 @@
 const mysql= require('mysql2/promise');
 const config = require('./config');
+const logger = require('./logger');
 
 let pool;
 const getpool = ()=>{
@@ -10,6 +11,14 @@ const getpool = ()=>{
 module.exports={
     query: (sql,params)=>getpool().query(sql,params),
     close: async()=> {
-        if (pool) await pool.end();
+        if (!pool) return;
+        try {
+            await pool.end();
+        } catch (err) {
+            logger.error({ err }, 'failed to close the database pool');
+            throw err;
+        } finally {
+            pool = undefined;
+        }
     },
 };
