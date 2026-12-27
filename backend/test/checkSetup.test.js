@@ -2,12 +2,12 @@ const { expect } = require('chai');
 const { diagnose, explain } = require('../scripts/checkSetup');
 
 const fkOk = [{ name: 'notes_ibfk_1', rule: 'CASCADE' }];
-const fakeConn = (schema, { uniqueEmail = true, fk = fkOk } = {}) => ({
+const fakeConn = (schema, { uniqueEmail = true, fk = fkOk, nullableOwner = false } = {}) => ({
   async query(sql, params) {
     if (sql.includes('information_schema.tables')) return [Object.keys(schema).map((name) => ({ name }))];
     if (sql.includes('information_schema.statistics')) return [uniqueEmail ? [{ name: 'email' }] : []];
     if (sql.includes('information_schema.referential_constraints')) return [fk];
-    return [(schema[params[1]] || []).map((name) => ({ name }))];
+    return [(schema[params[1]] || []).map((name) => ({ name, nullable: nullableOwner && params[1] === 'notes' && name === 'user_id' ? 'YES' : 'NO' }))];
   },
 });
 
@@ -49,6 +49,26 @@ describe('setup checker', () => {
     const problems = await diagnose(fakeConn({ ...good, notes: ['id', 'title', 'content', 'created_at', 'updated_at'] }, { fk: [] }), 'notes_app');
     expect(problems).to.have.length(1);
     expect(problems[0]).to.include('no column: user_id');
+  });
+
+  it('spots a notes.user_id column that allows NULL', async () => {
+    const problems = await diagnose(fakeConn(good, { nullableOwner: true }), 'notes_app');
+    expect(problems).to.have.length(1);
+    expect(problems[0]).to.include('allows NULL').and.include('MODIFY user_id INT NOT NULL');
+  });
+
+  it('escapes a backtick in the constraint name of the printed repair command', async () => {
+    const problems = await diagnose(fakeConn(good, { fk: [{ name: 'we`ird', rule: 'RESTRICT' }] }), 'notes_app');
+    expect(problems[0]).to.include('DROP FOREIGN KEY `we``ird`;');
+  });
+
+  it('only accepts a foreign key whose parent table is in the same database', async () => {
+    const calls = [];
+    const conn = { query: async (sql, params) => { calls.push({ sql, params }); return fakeConn(good).query(sql, params); } };
+    await diagnose(conn, 'notes_app');
+    const fkCall = calls.find((c) => c.sql.includes('referential_constraints'));
+    expect(fkCall.sql).to.include('referenced_table_schema = ?');
+    expect(fkCall.params).to.deep.equal(['notes_app', 'notes_app']);
   });
 
   it('adds context to database errors without hiding them', async () => {
