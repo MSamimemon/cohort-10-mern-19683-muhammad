@@ -24,7 +24,7 @@ const FK_SQL = `SELECT rc.constraint_name AS name, rc.delete_rule AS rule
   JOIN information_schema.key_column_usage k
     ON k.constraint_schema = rc.constraint_schema AND k.constraint_name = rc.constraint_name AND k.table_name = rc.table_name
   WHERE rc.constraint_schema = ? AND rc.table_name = 'notes' AND rc.referenced_table_name = 'users'
-    AND k.column_name = 'user_id' AND k.referenced_column_name = 'id'`;
+    AND k.column_name = 'user_id' AND k.referenced_table_schema = ? AND k.referenced_column_name = 'id'`;
 const FK_REPAIR = 'ALTER TABLE notes ADD CONSTRAINT fk_notes_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE;';
 
 // Takes any object with query(sql, params) so it can be tested without MySQL.
@@ -38,9 +38,13 @@ async function diagnose(conn, dbName) {
       problems.push(`Table "${table}" is missing. Run backend/schema.sql in MySQL Workbench.`);
       continue;
     }
-    const cols = await ask(conn, `the columns of ${table}`, 'SELECT column_name AS name FROM information_schema.columns WHERE table_schema = ? AND table_name = ?', [dbName, table]);
+    const cols = await ask(conn, `the columns of ${table}`, 'SELECT column_name AS name, is_nullable AS nullable FROM information_schema.columns WHERE table_schema = ? AND table_name = ?', [dbName, table]);
     const names = cols.map((c) => String(c.name || c.COLUMN_NAME).toLowerCase());
     found[table] = names;
+    const ownerColumn = cols.find((c) => String(c.name || c.COLUMN_NAME).toLowerCase() === 'user_id');
+    if (table === 'notes' && ownerColumn && String(ownerColumn.nullable || ownerColumn.IS_NULLABLE || '').toUpperCase() === 'YES') {
+      problems.push('Column notes.user_id allows NULL, so a note can exist without an owner. Run: DELETE FROM notes WHERE user_id IS NULL; ALTER TABLE notes MODIFY user_id INT NOT NULL;');
+    }
     const missing = columns.filter((c) => !names.includes(c));
     if (missing.length) problems.push(`Table "${table}" has no column: ${missing.join(', ')}. Compare it with backend/schema.sql (for example, rename pass_hash to password_hash).`);
   }
@@ -56,11 +60,11 @@ async function diagnose(conn, dbName) {
   }
   // Every note must belong to a user, and deleting a user must delete their notes.
   if (have.includes('users') && (found.notes || []).includes('user_id')) {
-    const fks = await ask(conn, 'the foreign keys of notes', FK_SQL, [dbName]);
+    const fks = await ask(conn, 'the foreign keys of notes', FK_SQL, [dbName, dbName]);
     if (!fks.length) {
-      problems.push(`Table "notes" has no foreign key from user_id to users(id), so a note can exist without an owner. Remove orphan notes first, then add it: DELETE FROM notes WHERE user_id NOT IN (SELECT id FROM users); ${FK_REPAIR}`);
+      problems.push(`Table "notes" has no foreign key from user_id to users(id) in this database, so a note can exist without an owner. If user_id has a foreign key that points somewhere else, drop it first (SHOW CREATE TABLE notes shows its name). Then remove orphan notes and add the key: DELETE FROM notes WHERE user_id NOT IN (SELECT id FROM users); ${FK_REPAIR}`);
     } else if (!fks.some((fk) => String(fk.rule || fk.DELETE_RULE).toUpperCase() === 'CASCADE')) {
-      const name = fks[0].name || fks[0].CONSTRAINT_NAME;
+      const name = String(fks[0].name || fks[0].CONSTRAINT_NAME).replace(/`/g, '``');
       problems.push(`The foreign key on notes.user_id does not use ON DELETE CASCADE, so deleting a user would leave their notes behind or fail. Run: ALTER TABLE notes DROP FOREIGN KEY \`${name}\`; ${FK_REPAIR}`);
     }
   }
